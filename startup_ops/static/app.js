@@ -1,4 +1,5 @@
 const byId = (id) => document.getElementById(id);
+const announce = (text) => { byId('announcement').textContent = text; };
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -17,6 +18,35 @@ function list(items, ordered = false) {
   return node;
 }
 
+function button(text, callback, className = 'secondary') {
+  const control = element('button', text, className);
+  control.type = 'button';
+  control.addEventListener('click', callback);
+  return control;
+}
+
+function download(name, body) {
+  const type = name.endsWith('.json') ? 'application/json' : 'text/markdown';
+  const url = URL.createObjectURL(new Blob([body], {type}));
+  const link = element('a');
+  Object.assign(link, {href: url, download: name});
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  announce('Download started.');
+}
+
+function resultTitle(title, description, action) {
+  const header = element('header', undefined, 'result-title');
+  const text = element('div');
+  text.append(element('h3', title));
+  if (description) text.append(element('p', description));
+  header.append(text);
+  if (action) header.append(action);
+  return header;
+}
+
 async function api(path, data) {
   const options = data === undefined ? {} : {method: 'POST'};
   if (data instanceof FormData) options.body = data;
@@ -33,27 +63,34 @@ async function api(path, data) {
   return result;
 }
 
-function handle(form, output, pending, callback) {
+function handle(form, output, pending, callback, busyRegion = output) {
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
+    if (busyRegion.getAttribute('aria-busy') === 'true') return;
     const data = new FormData(form);
-    const buttons = Array.from(form.querySelectorAll('button'));
+    const buttons = Array.from(form.querySelectorAll('button:not(:disabled)'));
     buttons.forEach((button) => { button.disabled = true; });
-    const status = element('p', pending, 'status');
-    output.replaceChildren(status);
+    const status = element('p', pending, 'status request-status');
+    output.querySelector(':scope > .request-status')?.remove();
+    busyRegion.setAttribute('aria-busy', 'true');
+    output.prepend(status);
+    announce(pending);
     try {
       await callback(data, event.submitter);
+      status.remove();
+      announce('Results ready.');
     } catch (error) {
-      status.className = 'error';
+      status.className = 'error request-status';
       status.textContent = error.message;
+      announce(error.message);
     } finally {
+      busyRegion.setAttribute('aria-busy', 'false');
       buttons.forEach((button) => { button.disabled = false; });
     }
   });
 }
 
 const examples = {
-  research: {question: 'How does customer onboarding affect product adoption?'},
   recruiting: {description: 'Agentic AI Engineer\nBuild and deploy agent workflows with human review.\nRequired: Python, LangGraph, FastAPI'},
   operations: {
     objective: 'Raise seven-day trial onboarding activation from 40% to 55% in six weeks',
@@ -65,6 +102,11 @@ const examples = {
 for (const button of document.querySelectorAll('[data-example]')) {
   button.addEventListener('click', () => {
     for (const [id, value] of Object.entries(examples[button.dataset.example])) byId(id).value = value;
+    if (button.dataset.example === 'operations') byId('brief-details').open = true;
+    if (button.dataset.example === 'recruiting') {
+      byId('requirements').value = '';
+      byId('include_demo').checked = true;
+    }
   });
 }
 
@@ -73,70 +115,174 @@ function showTab(name) {
   for (const tab of tabs) {
     const selected = tab.dataset.tab === name;
     byId(tab.dataset.tab).hidden = !selected;
-    if (selected) tab.setAttribute('aria-current', 'page');
+    if (selected) {
+      tab.setAttribute('aria-current', 'page');
+      byId('current-workflow').textContent = {research: 'Research', recruiting: 'Recruiting', operations: 'Startup operations'}[name];
+    }
     else tab.removeAttribute('aria-current');
   }
 }
-for (const tab of tabs) tab.addEventListener('click', () => {
-  showTab(tab.dataset.tab);
-  history.replaceState(null, '', `#${tab.dataset.tab}`);
+function showRoute() {
+  const route = location.hash.slice(1);
+  if (tabs.some((tab) => tab.dataset.tab === route)) showTab(route);
+  else if (!route) showTab('research');
+}
+window.addEventListener('hashchange', showRoute);
+showRoute();
+
+const question = byId('question');
+function countQuestion() {
+  byId('question-count').textContent = `${question.value.length} / ${question.maxLength}`;
+}
+question.addEventListener('input', countQuestion);
+countQuestion();
+for (const prompt of document.querySelectorAll('[data-prompt]')) {
+  prompt.addEventListener('click', () => {
+    question.value = prompt.dataset.prompt;
+    countQuestion();
+    question.focus();
+  });
+}
+question.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault();
+    question.form.requestSubmit();
+  }
 });
-const route = location.hash.slice(1);
-if (tabs.some((tab) => tab.dataset.tab === route)) showTab(route);
 
 const researchOutput = byId('research-output');
+function researchMarkdown(report) {
+  const lines = ['# Research report', '', report.question, '', '## Queries', ...report.queries.map((query) => `- ${query}`),
+    '', '## Recurring topics', ...report.themes.map((item) => `- ${item.term} [${item.references.join(', ')}]`),
+    '', '## Evidence excerpts', ...report.observations.map((item) => `- ${item.text} [${item.references.join(', ')}]`),
+    '', '## Sources', ...report.sources.map((source) => `- [${source.id}] ${source.title} — ${source.url}`),
+    '', '## Limitations', ...report.limitations.map((limitation) => `- ${limitation}`)];
+  return lines.join('\n');
+}
+
+function renderResearch(report) {
+  const body = element('div');
+  const switcher = element('div', undefined, 'switcher');
+  switcher.setAttribute('role', 'group');
+  switcher.setAttribute('aria-label', 'Report view');
+  const summaryButton = button('Findings', renderFindings);
+  const sourcesButton = button(`Sources (${report.sources.length})`, () => renderSources());
+  switcher.append(summaryButton, sourcesButton);
+
+  function setView(isSources) {
+    summaryButton.setAttribute('aria-pressed', String(!isSources));
+    sourcesButton.setAttribute('aria-pressed', String(isSources));
+    body.replaceChildren();
+  }
+
+  function referenced(text, refs) {
+    const item = element('span', `${text} `);
+    for (const ref of refs) {
+      const citation = button(`[${ref}]`, () => renderSources(ref), 'ref');
+      citation.setAttribute('aria-label', `Show source ${ref}`);
+      item.append(citation);
+    }
+    return item;
+  }
+
+  function renderFindings() {
+    setView(false);
+    if (report.themes.length) {
+      body.append(element('h3', 'Recurring topics'), list(report.themes.map((theme) => referenced(theme.term, theme.references))));
+    }
+    if (report.observations.length) {
+      body.append(element('h3', 'Evidence excerpts'), list(report.observations.map((item) => referenced(item.text, item.references))));
+    } else {
+      body.append(element('p', 'No evidence excerpts were returned.', 'muted'));
+    }
+    const notes = element('details', undefined, 'record');
+    notes.append(element('summary', 'Search queries and limitations'), list(report.queries), list(report.limitations));
+    body.append(notes);
+  }
+
+  function renderSources(focusId) {
+    setView(true);
+    if (!report.sources.length) body.append(element('p', 'No matching sources were returned.', 'muted'));
+    for (const source of report.sources) {
+      const record = element('article', undefined, 'record');
+      const link = element('a', `[${source.id}] ${source.title}`, 'source-name');
+      Object.assign(link, {href: source.url, target: '_blank', rel: 'noopener noreferrer'});
+      record.append(link, element('p', `${source.provider} · ${source.detail}`, 'muted'));
+      if (source.excerpt) record.append(element('blockquote', source.excerpt));
+      body.append(record);
+      if (source.id === focusId) link.focus();
+    }
+  }
+
+  researchOutput.replaceChildren(resultTitle('Research report', report.question,
+    button('Download report', () => download('research-report.md', researchMarkdown(report)))),
+  switcher, body);
+  renderFindings();
+}
+
 handle(byId('research-form'), researchOutput, 'Searching public sources…', async (data) => {
   const report = await api('/api/research', {question: data.get('question')});
-  researchOutput.replaceChildren(element('h2', 'Research report'), element('p', report.question));
-  researchOutput.append(element('p', `Queries: ${report.queries.join(' · ')}`, 'muted'));
-  if (report.themes.length) {
-    researchOutput.append(element('h3', 'Recurring topics'), list(report.themes.map((theme) => (
-      `${theme.term} [${theme.references.join(', ')}]`
-    ))));
-  }
-  if (report.observations.length) {
-    researchOutput.append(element('h3', 'Evidence excerpts'), list(report.observations.map((item) => (
-      `${item.text} [${item.references.join(', ')}]`
-    ))));
-  }
-  if (report.sources.length) {
-    const citations = report.sources.map((source) => {
-      const link = element('a', source.title);
-      link.href = source.url;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      const item = element('span');
-      item.append(link, element('small', ` · ${source.provider} · ${source.detail}`));
-      return item;
-    });
-    researchOutput.append(element('h3', 'Sources'), list(citations, true));
-  }
-  researchOutput.append(element('h3', 'Limitations'), list(report.limitations));
+  renderResearch(report);
 });
 
 const recruitingOutput = byId('recruiting-output');
+function candidateDetails(candidate, total) {
+  const card = element('article', undefined, 'record');
+  const coverage = element('progress', undefined, 'score');
+  Object.assign(coverage, {max: total, value: candidate.matched});
+  coverage.setAttribute('aria-label', `${candidate.profile.name} resume evidence coverage`);
+  card.append(resultTitle(candidate.profile.name, candidate.profile.headline,
+    element('span', `${candidate.matched} / ${total} mentioned`, 'metric')), coverage);
+  const details = element('details');
+  details.append(element('summary', 'Review resume evidence'), element('p', candidate.summary));
+  for (const key of ['email', 'skills', 'experience', 'education']) {
+    if (candidate.profile[key]) details.append(element('p', candidate.profile[key]));
+  }
+  const matches = candidate.matches.map((match) => {
+    const item = element('div');
+    item.append(element('strong', match.criterion));
+    if (match.evidence) {
+      item.append(element('blockquote', match.evidence.excerpt),
+        element('small', `Extracted line ${match.evidence.line}`));
+    } else item.append(' — no evidence found');
+    return item;
+  });
+  details.append(list(matches));
+  card.append(details, element('p', candidate.next_action, 'muted'));
+  return card;
+}
+
+function renderCandidates(report) {
+  const results = element('div');
+  const selection = element('select');
+  selection.id = 'candidate-filter';
+  for (const [value, text] of [['all', 'All candidates'], ['complete', 'All criteria mentioned'], ['gaps', 'Evidence gaps']]) {
+    const option = element('option', text);
+    option.value = value;
+    selection.append(option);
+  }
+  const label = element('label', 'Show');
+  label.htmlFor = selection.id;
+  const toolbar = element('div', undefined, 'filter');
+  toolbar.append(label, selection);
+  const refresh = () => {
+    const total = report.criteria.length;
+    const visible = report.candidates.filter((candidate) => selection.value === 'all'
+      || (selection.value === 'complete' ? candidate.matched === total : candidate.matched < total));
+    results.replaceChildren(...visible.map((candidate) => candidateDetails(candidate, total)));
+    if (!visible.length) results.append(element('p', 'No candidates match this filter.', 'muted'));
+    announce(`Showing ${visible.length} of ${report.candidates.length} candidates.`);
+  };
+  selection.addEventListener('change', refresh);
+  recruitingOutput.replaceChildren(resultTitle('Candidate evaluations', report.method,
+    element('span', `${report.candidates.length} evaluated`, 'metric')), toolbar, results);
+  refresh();
+}
+
 handle(byId('recruiting-form'), recruitingOutput, 'Reviewing resumes…', async (data) => {
   data.set('include_demo', String(byId('include_demo').checked));
   if (!byId('file').files.length) data.delete('file');
-  const report = await api('/api/recruiting', data);
-  recruitingOutput.replaceChildren(element('h2', 'Candidate evaluations'), element('p', report.method, 'muted'));
-  for (const candidate of report.candidates) {
-    const card = element('section', undefined, 'record');
-    card.append(element('h3', candidate.profile.name), element('p', candidate.profile.headline, 'muted'),
-      element('p', `${candidate.matched} of ${report.criteria.length} criteria mentioned. ${candidate.summary}`));
-    for (const key of ['email', 'skills', 'experience', 'education']) {
-      if (candidate.profile[key]) card.append(element('p', candidate.profile[key]));
-    }
-    const matches = candidate.matches.map((match) => {
-      const item = element('span');
-      item.append(element('strong', match.criterion));
-      if (match.evidence) item.append(element('blockquote', match.evidence.excerpt));
-      else item.append(' — no evidence found');
-      return item;
-    });
-    card.append(list(matches), element('p', candidate.next_action, 'status'));
-    recruitingOutput.append(card);
-  }
+  renderCandidates(await api('/api/recruiting', data));
 });
 
 const ops = byId('operations-output');
@@ -182,6 +328,7 @@ function reviewForm(run) {
   const noteLabel = element('label', 'Review note (optional)');
   noteLabel.htmlFor = note.id;
   const controls = element('div', undefined, 'controls');
+  form.append(element('h3', `Review the ${run.review.stage}`));
   for (const decision of ['approve', 'reject']) {
     const button = element('button', `${decision[0].toUpperCase()}${decision.slice(1)} ${run.review.stage}`, decision === 'reject' ? 'secondary' : undefined);
     Object.assign(button, {type: 'submit', value: decision});
@@ -190,22 +337,54 @@ function reviewForm(run) {
   const reviewStatus = element('div');
   form.append(label, reviewer, noteLabel, note, controls, reviewStatus);
   handle(form, reviewStatus, 'Saving review…', async (data, submitter) => {
+    if (!submitter) throw new Error('Choose an approval decision.');
     renderRun(await api(`${runPath(run.run_id)}/review`, {
       stage: run.review.stage, decision: submitter.value, reviewer: data.get('reviewer'), note: data.get('note')
     }));
-  });
+    ops.querySelector('h3')?.focus();
+  }, ops);
   return form;
+}
+
+function runTimeline(run) {
+  const timeline = element('ol', undefined, 'timeline');
+  timeline.setAttribute('aria-label', 'Run progress');
+  for (const [stage, label] of [['scope', 'Scope review'], ['plan', 'Plan review'], ['complete', 'Final plan']]) {
+    const review = run.reviews.find((entry) => entry.stage === stage);
+    const step = element('li', label);
+    if (review) {
+      step.dataset.state = review.decision === 'approve' ? 'done' : 'rejected';
+      step.textContent = `${label} · ${review.decision === 'approve' ? 'Approved' : 'Rejected'}`;
+    }
+    if (run.review?.stage === stage || (stage === 'complete' && run.plan)) step.setAttribute('aria-current', 'step');
+    timeline.append(step);
+  }
+  return timeline;
+}
+
+async function copyRunId(runId) {
+  try {
+    await navigator.clipboard.writeText(runId);
+    announce('Run ID copied.');
+  } catch {
+    byId('run_id').focus();
+    byId('run_id').select();
+    announce('Run ID selected. Use your copy shortcut.');
+  }
 }
 
 function renderRun(run) {
   byId('run_id').value = run.run_id;
-  ops.replaceChildren(element('h2', statusLabels[run.status] || run.status), element('p', run.objective),
-    element('p', `Run ${run.run_id}`, 'run-id'));
+  const header = resultTitle(statusLabels[run.status] || run.status, run.objective,
+    button('Copy run ID', () => copyRunId(run.run_id)));
+  header.querySelector('h3').tabIndex = -1;
+  ops.replaceChildren(header, element('p', `Run ${run.run_id}`, 'run-id'), runTimeline(run));
   if (run.review?.stage === 'scope') renderScope(ops, run.review.content);
   if (run.review?.stage === 'plan') renderPlan(ops, run.review.content, run.review.content.draft.actions);
   if (run.plan) {
     renderScope(ops, run.plan.scope);
     renderPlan(ops, run.plan, run.plan.actions);
+    ops.append(button('Download approved plan', () => download('approved-plan.json', JSON.stringify(run.plan, null, 2))));
   }
   if (run.review) ops.append(reviewForm(run));
   if (run.reviews.length) {
@@ -214,9 +393,15 @@ function renderRun(run) {
     ))));
   }
   const trace = element('details', undefined, 'record');
-  trace.append(element('summary', `Execution trace · ${run.trace.length} events`), list(run.trace.map((item) => (
-    `${item.at} · ${item.actor} · ${item.detail}`
-  ))));
+  const entries = run.trace.map((item) => {
+    const entry = element('div');
+    entry.append(element('strong', item.actor), element('p', item.detail),
+      element('small', new Date(item.at).toLocaleString()));
+    return entry;
+  });
+  const traceList = list(entries);
+  traceList.className = 'events';
+  trace.append(element('summary', `Execution trace · ${run.trace.length} events`), traceList);
   const messages = element('details');
   messages.append(element('summary', `Agent messages · ${run.messages.length} handoffs and assignments`),
     element('pre', JSON.stringify(run.messages, null, 2)));
