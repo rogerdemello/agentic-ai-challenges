@@ -142,10 +142,12 @@ pre { white-space: pre-wrap; font-size: .8rem; }
   .workspace { margin-left: 0; }
 }
 @media (max-width: 605px) {
+  .navigation { flex-wrap: wrap; overflow: visible; }
+  .navigation a { gap: 4px; padding-inline: 7px; font-size: .8rem; }
   .topbar { min-height: 43px; }
   .content { padding: 14px 13px 30px; }
   .hero { min-height: 176px; margin-bottom: 14px; }
-  .hero::before { background-position: 0 center, 62% center, 0 center; opacity: .7; }
+  .hero::before { background-position: 0 center, 62% center, 0 center; opacity: .52; }
   .hero p { font-size: .87rem; }
   .grid { grid-template-columns: 1fr; gap: 14px; }
   .composer, .output, .result-heading { padding-inline: 16px; }
