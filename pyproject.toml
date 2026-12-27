@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "startup-ops-agents"
+version = "0.1.0"
+description = "Startup operations planning with four collaborating LangGraph agents"
+requires-python = ">=3.11"
+dependencies = [
+    "filelock>=3.13,<4",
+    "langgraph>=1.0,<2",
+    "langgraph-checkpoint-sqlite>=3,<4",
+    "pydantic>=2.7,<3",
+]
+
+[project.optional-dependencies]
+ollama = ["langchain-ollama>=1,<2"]
+web = [
+    "fastapi>=0.115,<1",
+    "uvicorn>=0.30,<1",
+    "python-multipart>=0.0.18,<1",
+    "pypdf>=5,<8",
+    "langgraph-checkpoint-postgres>=3,<4",
+    "psycopg[binary,pool]>=3.2,<4",
+]
+
+[project.scripts]
+startup-ops = "startup_ops.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["startup_ops*"]
+
+[tool.setuptools.package-data]
+startup_ops = ["static/*"]

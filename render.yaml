@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: agentic-ai-challenge-lab
+    runtime: python
+    region: singapore
+    plan: free
+    buildCommand: pip install '.[web]'
+    startCommand: uvicorn startup_ops.web:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /healthz
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: agentic-ai-challenge-db
+          property: connectionString
+
+databases:
+  - name: agentic-ai-challenge-db
+    region: singapore
+    plan: free
+    ipAllowList: []
